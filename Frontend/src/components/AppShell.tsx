@@ -1,8 +1,15 @@
 import { ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { FileText, LayoutGrid, LogOut, ArrowRight, Users } from 'lucide-react';
+import { FileText, History, LayoutGrid, LogOut, ArrowRight, Users } from 'lucide-react';
 
-type AppShellProps = { children: ReactNode; section?: 'laudos' | 'configuracao' | 'clientes' };
+type AppShellProps = { children: ReactNode; section?: 'laudos' | 'historico' | 'configuracao' | 'clientes' };
+
+const sectionTitles: Record<NonNullable<AppShellProps['section']>, string> = {
+  laudos: 'Emissão de laudos',
+  historico: 'Histórico de laudos',
+  clientes: 'Clientes',
+  configuracao: 'Configurações',
+};
 
 export default function AppShell({ children, section = 'laudos' }: AppShellProps) {
   const navigate = useNavigate();
@@ -13,6 +20,7 @@ export default function AppShell({ children, section = 'laudos' }: AppShellProps
       <div className="sidebar-label">ÁREA DE TRABALHO</div>
       <nav className="sidebar-nav" aria-label="Navegação principal">
         <NavLink to="/dashboard" className={`nav-link ${section === 'laudos' ? 'active' : ''}`}><FileText size={18} /><span>Emitir laudo</span><ArrowRight className="nav-arrow" size={15}/></NavLink>
+        <NavLink to="/historico" className={`nav-link ${section === 'historico' ? 'active' : ''}`}><History size={18} /><span>Histórico</span><ArrowRight className="nav-arrow" size={15}/></NavLink>
         <NavLink to="/clientes" className={`nav-link ${section === 'clientes' ? 'active' : ''}`}><Users size={18} /><span>Clientes</span><ArrowRight className="nav-arrow" size={15}/></NavLink>
         <NavLink to="/configurar" className={`nav-link ${section === 'configuracao' ? 'active' : ''}`}><LayoutGrid size={18} /><span>Configurações</span><ArrowRight className="nav-arrow" size={15}/></NavLink>
       </nav>
@@ -21,7 +29,7 @@ export default function AppShell({ children, section = 'laudos' }: AppShellProps
       </div>
     </aside>
     <div className="app-main">
-      <header className="topbar"><div><span className="topbar-overline">MOTASA</span><span className="topbar-separator">/</span><span>{section === 'laudos' ? 'Emissão de laudos' : section === 'clientes' ? 'Clientes' : 'Configurações'}</span></div><span className="topbar-badge"><span className="note-dot" /> Área de qualidade</span><button type="button" className="mobile-logout" onClick={() => navigate('/login')}><LogOut size={16}/> Sair</button></header>
+      <header className="topbar"><div><span className="topbar-overline">MOTASA</span><span className="topbar-separator">/</span><span>{sectionTitles[section]}</span></div><span className="topbar-badge"><span className="note-dot" /> Área de qualidade</span><button type="button" className="mobile-logout" onClick={() => navigate('/login')}><LogOut size={16}/> Sair</button></header>
       <main className="content-area">{children}</main>
     </div>
   </div>;

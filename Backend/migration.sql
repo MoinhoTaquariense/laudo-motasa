@@ -44,3 +44,27 @@ FROM (
 WHERE nome IS NOT NULL AND trim(nome) <> ''
 GROUP BY tabela_id, lower(trim(nome))
 ON CONFLICT DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS historico_laudos (
+  id SERIAL PRIMARY KEY,
+  tabela_id INTEGER REFERENCES tabelas(id) ON DELETE SET NULL,
+  tabela_nome VARCHAR(200) NOT NULL,
+  farinha TEXT NOT NULL,
+  produto VARCHAR(200) NOT NULL,
+  cliente_id INTEGER REFERENCES clientes(id) ON DELETE SET NULL,
+  cliente_codigo VARCHAR(100) NOT NULL,
+  cliente_nome VARCHAR(200) NOT NULL,
+  operador VARCHAR(200) NOT NULL,
+  lote DATE NOT NULL,
+  lote2 DATE,
+  emissao DATE NOT NULL,
+  validade TEXT NOT NULL,
+  valores JSONB NOT NULL,
+  parametros JSONB NOT NULL DEFAULT '[]'::jsonb,
+  celulas JSONB NOT NULL,
+  criado_em TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_historico_laudos_criado_em ON historico_laudos(criado_em DESC);
+CREATE INDEX IF NOT EXISTS idx_historico_laudos_lote ON historico_laudos(lote DESC);
+CREATE INDEX IF NOT EXISTS idx_historico_laudos_emissao ON historico_laudos(emissao DESC);
+CREATE INDEX IF NOT EXISTS idx_historico_laudos_tabela ON historico_laudos(tabela_id);

@@ -14,6 +14,7 @@ export default function Dashboard() {
   const [form, setForm] = useState({ farinha:'', cliente:'', operador:'', lote:'', lote2:'', emissao:hoje(), validade:'' });
   const [opcaoValidade, setOpcaoValidade] = useState('');
   const [erro, setErro] = useState('');
+  const [sucesso, setSucesso] = useState('');
   const [carregando, setCarregando] = useState(false);
   useEffect(() => { getTabelasSQL().then(setTabelas).catch(e => setErro(e.message)); }, []);
   useEffect(() => { listarClientes().then(setClientes).catch(e => setErro(e.message)); }, []);
@@ -25,13 +26,14 @@ export default function Dashboard() {
   }, [tabela]);
   const change = (key: keyof typeof form, value: string) => setForm(f => ({ ...f, [key]: value }));
   const submit = async (e: React.FormEvent) => {
-    e.preventDefault(); setErro(''); setCarregando(true);
+    e.preventDefault(); setErro(''); setSucesso(''); setCarregando(true);
     try {
       const clienteSelecionado = clientes.find(c => `${c.codigo} - ${c.nome}` === form.cliente);
       if (!clienteSelecionado) throw new Error('Selecione um cliente cadastrado entre as sugestões.');
       const blob = await gerarLaudo({ tabela_id: Number(tabela), ...form, cliente_id: clienteSelecionado.id });
       const url = URL.createObjectURL(blob); const a = document.createElement('a');
       a.href = url; a.download = `laudo-${form.lote}.xlsx`; a.click(); URL.revokeObjectURL(url);
+      setSucesso('Laudo gerado e salvo no histórico com sucesso.');
     } catch (e) { setErro(e instanceof Error ? e.message : 'Não foi possível gerar o laudo.'); }
     finally { setCarregando(false); }
   };
@@ -57,6 +59,7 @@ export default function Dashboard() {
             {opcaoValidade === 'outro' && <div className="form-field"><label htmlFor="outra-validade">Informe a validade</label><input id="outra-validade" required placeholder="Digite a validade" value={form.validade} onChange={e => change('validade',e.target.value)} /></div>}
           </div>
           {erro && <p role="alert" className="error-message" style={{marginTop:20}}>{erro}</p>}
+          {sucesso && <div className="success-message" style={{marginTop:20}}><span>{sucesso}</span><button type="button" className="btn-outline" onClick={() => navigate('/historico')}>Ver no histórico</button></div>}
         </div><div className="form-footer"><p>Confira os dados antes de gerar o arquivo em Excel.</p><button disabled={carregando} className="btn-primary" type="submit"><ArrowDownToLine size={16}/>{carregando ? 'Gerando laudo...' : 'Gerar laudo'}</button></div></form>
       </section>
       <aside className="dashboard-aside"><div className="panel side-card"><div className="icon-tile gold"><Sparkles size={19}/></div><h3>Como funciona</h3><p>Um processo simples para manter seus laudos organizados.</p><ol className="step-list"><li><span>01</span> Escolha o modelo e a farinha cadastrados.</li><li><span>02</span> Informe os dados do cliente e do lote.</li><li><span>03</span> Gere e baixe o arquivo Excel.</li></ol><button type="button" className="btn-outline" style={{marginTop:22}} onClick={() => navigate('/configurar')}><Settings2 size={15}/> Configurar modelos</button></div>

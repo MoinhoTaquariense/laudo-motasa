@@ -1,14 +1,18 @@
 const router = require('express').Router();
 const multer = require('multer');
 const db = require('../config/database');
+const fsSync = require('fs');
 const fs = require('fs/promises');
 const os = require('os');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const { spawn } = require('child_process');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 const campos = ['cliente', 'produto', 'lote', 'validade', 'emissao', 'operador'];
 const cellPattern = /^[A-Z]{1,3}[1-9][0-9]{0,6}$/;
+const dateValid = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && !isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
+const formatDate = s => s.split('-').reverse().join('/');
 
 router.post('/tabelas/:id/modelo', upload.single('modelo'), async (req, res) => {
   try {
@@ -75,7 +79,19 @@ function sortear(row) {
 
 function pythonPath() {
   const bundled = path.join(process.env.USERPROFILE || '', '.cache', 'codex-runtimes', 'codex-primary-runtime', 'dependencies', 'python', 'python.exe');
-  return process.env.PYTHON_PATH || (require('fs').existsSync(bundled) ? bundled : 'python');
+  return process.env.PYTHON_PATH || (fsSync.existsSync(bundled) ? bundled : 'python');
+}
+function libreOfficePath() {
+  if (process.env.LIBREOFFICE_PATH) return process.env.LIBREOFFICE_PATH;
+  for (const candidate of [
+    'C:\\Program Files\\LibreOffice\\program\\soffice.com',
+    'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
+    'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.com',
+    'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe',
+  ]) {
+    if (fsSync.existsSync(candidate)) return candidate;
+  }
+  return 'soffice';
 }
 async function escreverExcel(modelo, valores) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'laudo-'));
@@ -91,12 +107,76 @@ async function escreverExcel(modelo, valores) {
       child.stdin.end(JSON.stringify({ modelo: input, saida: output, valores }));
     });
     return await fs.readFile(output);
-  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
+async function converterExcelParaPdf(excelBuffer) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'laudo-pdf-'));
+  try {
+    const input = path.join(dir, 'laudo.xlsx');
+    const output = path.join(dir, 'laudo.pdf');
+    const profileDir = path.join(dir, 'profile');
+    await fs.writeFile(input, excelBuffer);
+    await new Promise((resolve, reject) => {
+      const args = [
+        '--headless',
+        '--nologo',
+        '--nofirststartwizard',
+        `-env:UserInstallation=${pathToFileURL(profileDir).href}`,
+        '--convert-to', 'pdf',
+        '--outdir', dir,
+        input,
+      ];
+      const child = spawn(libreOfficePath(), args, { windowsHide: true });
+      let stderr = '';
+      child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+      child.on('error', err => {
+        if (err && err.code === 'ENOENT') {
+          reject(new Error('LibreOffice não encontrado no servidor para gerar o PDF.'));
+        } else {
+          reject(err);
+        }
+      });
+      child.on('close', code => code === 0 ? resolve() : reject(new Error(`Erro ao converter o laudo para PDF: ${stderr.trim() || `código ${code}`}`)));
+    });
+    return await fs.readFile(output);
+  } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
+function normalizarValores(resultados) {
+  // Valores antigos podem conter porcentagens com ponto. Preserve o sorteio e
+  // normalize somente a apresentação; decimais viram texto para garantir
+  // a vírgula independentemente da configuração regional do Excel.
+  return Object.fromEntries(Object.entries(resultados || {}).map(([address, value]) => {
+    const key = address.toUpperCase();
+    if (typeof value === 'number' && !Number.isInteger(value)) return [key, String(value).replace('.', ',')];
+    if (typeof value === 'string' && /^-?\d+\.\d+\s*%$/.test(value)) return [key, value.replace('.', ',')];
+    return [key, value];
+  }));
+}
+function montarEscritas(resultados, celulas, meta) {
+  const writes = normalizarValores(resultados);
+  const values = {
+    cliente: `${meta.cliente_codigo} - ${meta.cliente_nome}`,
+    produto: meta.produto,
+    operador: meta.operador,
+    lote: formatDate(meta.lote),
+    emissao: formatDate(meta.emissao),
+    validade: meta.validade,
+  };
+  for (const field of campos) {
+    const address = String(celulas?.[field] || '').toUpperCase();
+    if (!cellPattern.test(address) || Object.hasOwn(writes, address)) throw new Error(`Confira a célula configurada para ${field}; ela está ausente ou em conflito.`);
+    writes[address] = values[field];
+  }
+  const segundaCelula = String(celulas?.lote2 || '').toUpperCase();
+  if (segundaCelula) {
+    if (!cellPattern.test(segundaCelula) || Object.hasOwn(writes, segundaCelula)) throw new Error('Confira a célula configurada para a segunda data do lote; ela é inválida ou está em conflito.');
+    writes[segundaCelula] = meta.lote2 ? formatDate(meta.lote2) : '';
+  }
+  return writes;
 }
 
 router.post('/laudos', async (req, res) => {
   const { tabela_id, farinha, cliente_id, operador, lote, lote2, emissao, validade } = req.body;
-  const dateValid = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && !isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0,10) === s;
   if (!Number.isInteger(Number(tabela_id)) || !Number.isInteger(Number(cliente_id)) || Number(cliente_id) < 1 || ![farinha, operador, validade].every(s => typeof s === 'string' && s.trim()) || operador.trim().length > 200 || !dateValid(lote) || !dateValid(emissao) || (lote2 != null && lote2 !== '' && (typeof lote2 !== 'string' || !dateValid(lote2))))
     return res.status(400).json({ error: 'Preencha todos os campos e informe datas válidas.' });
   const connection = await db.connect().catch(() => null);
@@ -110,17 +190,17 @@ router.post('/laudos', async (req, res) => {
     if (!registered.produto?.trim()) throw new Error('Cadastre o nome do produto nesta farinha antes de gerar o laudo.');
     const flour = registered.nome;
     await connection.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${tabela_id}:${flour.toLocaleLowerCase('pt-BR')}:${lote}`]);
-    const t = (await connection.query('SELECT modelo_excel, celulas FROM tabelas WHERE id=$1', [tabela_id])).rows[0];
+    const t = (await connection.query('SELECT nome, modelo_excel, celulas FROM tabelas WHERE id=$1', [tabela_id])).rows[0];
     if (!t?.modelo_excel) throw new Error('Envie um modelo Excel para esta tabela antes de gerar o laudo.');
     if (!cellPattern.test(String(t.celulas?.operador || '').toUpperCase())) throw new Error('Configure a célula do operador em Configurações → Células antes de gerar o laudo.');
     if (lote2 && !cellPattern.test(String(t.celulas?.lote2 || '').toUpperCase())) throw new Error('Configure a célula da segunda data do lote em Configurações → Células antes de gerar o laudo.');
+    const elementosAtivos = (await connection.query('SELECT nome, upper(posicao) AS posicao FROM elementos WHERE tabela_id=$1 AND ativo AND formato IN (1,2,3,7,8) ORDER BY id', [tabela_id])).rows;
     const existing = (await connection.query('SELECT valores FROM laudos_gerados WHERE tabela_id=$1 AND lower(farinha)=lower($2) AND lote=$3', [tabela_id, flour, lote])).rows[0];
     let resultados = existing?.valores;
     if (resultados) {
       // O histórico permanece salvo, mas elementos excluídos não devem voltar
       // a ser preenchidos ao emitir novamente um laudo do mesmo lote.
-      const ativos = (await connection.query('SELECT upper(posicao) AS posicao FROM elementos WHERE tabela_id=$1 AND ativo AND formato IN (1,2,3,7,8)', [tabela_id])).rows;
-      const posicoesAtivas = new Set(ativos.map(e => e.posicao));
+      const posicoesAtivas = new Set(elementosAtivos.map(e => e.posicao));
       resultados = Object.fromEntries(Object.entries(resultados).filter(([posicao]) => posicoesAtivas.has(posicao.toUpperCase())));
     }
     if (!resultados) {
@@ -137,32 +217,205 @@ router.post('/laudos', async (req, res) => {
       }
       await connection.query('INSERT INTO laudos_gerados (tabela_id, farinha, lote, valores) VALUES ($1,$2,$3,$4)', [tabela_id, flour, lote, JSON.stringify(resultados)]);
     }
-    const formatDate = s => s.split('-').reverse().join('/');
-    const values = { cliente: `${cliente.codigo} - ${cliente.nome}`, produto: registered.produto.trim(), operador: operador.trim(), lote: formatDate(lote), emissao: formatDate(emissao), validade: validade.trim() };
-    // Valores antigos podem conter porcentagens com ponto. Preserve o sorteio e
-    // normalize somente a apresentação; decimais viram texto para garantir
-    // a vírgula independentemente da configuração regional do Excel.
-    const writes = Object.fromEntries(Object.entries(resultados).map(([address, value]) => {
-      if (typeof value === 'number' && !Number.isInteger(value)) return [address, String(value).replace('.', ',')];
-      if (typeof value === 'string' && /^-?\d+\.\d+\s*%$/.test(value)) return [address, value.replace('.', ',')];
-      return [address, value];
+    const meta = {
+      cliente_codigo: cliente.codigo,
+      cliente_nome: cliente.nome,
+      produto: registered.produto.trim(),
+      operador: operador.trim(),
+      lote,
+      lote2: lote2 || null,
+      emissao,
+      validade: validade.trim(),
+    };
+    const valoresNormalizados = normalizarValores(resultados);
+    const writes = montarEscritas(valoresNormalizados, t.celulas, meta);
+    const nomePorPosicao = new Map(elementosAtivos.map(e => [e.posicao, e.nome]));
+    const parametros = Object.entries(valoresNormalizados).map(([posicao, valor]) => ({
+      nome: nomePorPosicao.get(posicao) || posicao,
+      posicao,
+      valor: String(valor),
     }));
-    for (const field of campos) {
-      const address = String(t.celulas?.[field] || '').toUpperCase();
-      if (!cellPattern.test(address) || Object.hasOwn(writes, address)) throw new Error(`Confira a célula configurada para ${field}; ela está ausente ou em conflito.`);
-      writes[address] = values[field];
-    }
-    const segundaCelula = String(t.celulas?.lote2 || '').toUpperCase();
-    if (segundaCelula) {
-      if (!cellPattern.test(segundaCelula) || Object.hasOwn(writes, segundaCelula)) throw new Error('Confira a célula configurada para a segunda data do lote; ela é inválida ou está em conflito.');
-      writes[segundaCelula] = lote2 ? formatDate(lote2) : '';
-    }
     const buffer = await escreverExcel(t.modelo_excel, writes);
+    const hist = await connection.query(
+      `INSERT INTO historico_laudos
+        (tabela_id, tabela_nome, farinha, produto, cliente_id, cliente_codigo, cliente_nome, operador, lote, lote2, emissao, validade, valores, parametros, celulas)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       RETURNING id`,
+      [
+        Number(tabela_id), t.nome, flour, meta.produto,
+        Number(cliente_id), meta.cliente_codigo, meta.cliente_nome,
+        meta.operador, meta.lote, meta.lote2, meta.emissao, meta.validade,
+        JSON.stringify(valoresNormalizados), JSON.stringify(parametros), JSON.stringify(t.celulas || {}),
+      ]
+    );
     await connection.query('COMMIT');
+    res.setHeader('X-Historico-Id', String(hist.rows[0].id));
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="laudo.xlsx"');
     res.send(buffer);
   } catch (e) { await connection.query('ROLLBACK').catch(() => {}); res.status(400).json({ error: e.message }); }
   finally { connection.release(); }
 });
+
+router.get('/historico-laudos', async (req, res) => {
+  try {
+    const conditions = [];
+    const params = [];
+    const push = val => { params.push(val); return `$${params.length}`; };
+
+    const busca = String(req.query.busca || '').trim();
+    if (busca) {
+      const p = push(`%${busca}%`);
+      conditions.push(`(h.cliente_codigo ILIKE ${p} OR h.cliente_nome ILIKE ${p} OR h.farinha ILIKE ${p} OR h.produto ILIKE ${p} OR h.operador ILIKE ${p} OR h.tabela_nome ILIKE ${p} OR CAST(h.id AS TEXT) = ${push(busca)})`);
+    }
+    if (req.query.tabela_id && /^\d+$/.test(String(req.query.tabela_id))) {
+      conditions.push(`h.tabela_id = ${push(Number(req.query.tabela_id))}`);
+    }
+    if (req.query.emissao_inicio && dateValid(String(req.query.emissao_inicio))) {
+      conditions.push(`h.emissao >= ${push(String(req.query.emissao_inicio))}`);
+    }
+    if (req.query.emissao_fim && dateValid(String(req.query.emissao_fim))) {
+      conditions.push(`h.emissao <= ${push(String(req.query.emissao_fim))}`);
+    }
+    if (req.query.lote && dateValid(String(req.query.lote))) {
+      conditions.push(`(h.lote = ${push(String(req.query.lote))} OR h.lote2 = $${params.length})`);
+    }
+
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || '20'), 10) || 20));
+    const offset = (page - 1) * limit;
+
+    const countResult = await db.query(`SELECT COUNT(*)::int AS total FROM historico_laudos h ${where}`, params);
+    const total = countResult.rows[0].total;
+
+    const resumoResult = await db.query(`
+      SELECT
+        COUNT(*)::int AS total_geral,
+        COUNT(*) FILTER (WHERE criado_em::date = CURRENT_DATE)::int AS hoje
+      FROM historico_laudos
+    `);
+
+    const listParams = [...params, limit, offset];
+    const itemsResult = await db.query(
+      `SELECT
+        h.id, h.tabela_id, h.tabela_nome, h.farinha, h.produto,
+        h.cliente_id, h.cliente_codigo, h.cliente_nome, h.operador,
+        to_char(h.lote, 'YYYY-MM-DD') AS lote,
+        to_char(h.lote2, 'YYYY-MM-DD') AS lote2,
+        to_char(h.emissao, 'YYYY-MM-DD') AS emissao,
+        h.validade, h.parametros, h.criado_em,
+        (t.modelo_excel IS NOT NULL) AS pode_reimprimir
+      FROM historico_laudos h
+      LEFT JOIN tabelas t ON t.id = h.tabela_id
+      ${where}
+      ORDER BY h.criado_em DESC, h.id DESC
+      LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+      listParams
+    );
+
+    res.json({
+      items: itemsResult.rows,
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+      resumo: {
+        totalGeral: resumoResult.rows[0].total_geral,
+        hoje: resumoResult.rows[0].hoje,
+      },
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+router.get('/historico-laudos/:id', async (req, res) => {
+  if (!/^\d+$/.test(String(req.params.id))) return res.status(400).json({ error: 'ID inválido.' });
+  try {
+    const result = await db.query(
+      `SELECT
+        h.id, h.tabela_id, h.tabela_nome, h.farinha, h.produto,
+        h.cliente_id, h.cliente_codigo, h.cliente_nome, h.operador,
+        to_char(h.lote, 'YYYY-MM-DD') AS lote,
+        to_char(h.lote2, 'YYYY-MM-DD') AS lote2,
+        to_char(h.emissao, 'YYYY-MM-DD') AS emissao,
+        h.validade, h.valores, h.parametros, h.celulas, h.criado_em,
+        (t.modelo_excel IS NOT NULL) AS pode_reimprimir
+      FROM historico_laudos h
+      LEFT JOIN tabelas t ON t.id = h.tabela_id
+      WHERE h.id = $1`,
+      [Number(req.params.id)]
+    );
+    if (!result.rowCount) return res.status(404).json({ error: 'Laudo não encontrado no histórico.' });
+    res.json(result.rows[0]);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+async function reconstruirExcelDoHistorico(id) {
+  const result = await db.query(
+    `SELECT
+      h.id, h.tabela_id, h.tabela_nome, h.farinha, h.produto,
+      h.cliente_codigo, h.cliente_nome, h.operador,
+      to_char(h.lote, 'YYYY-MM-DD') AS lote,
+      to_char(h.lote2, 'YYYY-MM-DD') AS lote2,
+      to_char(h.emissao, 'YYYY-MM-DD') AS emissao,
+      h.validade, h.valores, h.celulas,
+      t.modelo_excel
+    FROM historico_laudos h
+    LEFT JOIN tabelas t ON t.id = h.tabela_id
+    WHERE h.id = $1`,
+    [id]
+  );
+  if (!result.rowCount) {
+    const err = new Error('Laudo não encontrado no histórico.');
+    err.status = 404;
+    throw err;
+  }
+  const row = result.rows[0];
+  if (!row.modelo_excel) {
+    const err = new Error('O modelo Excel desta tabela não está mais disponível para reimpressão.');
+    err.status = 400;
+    throw err;
+  }
+  const writes = montarEscritas(row.valores, row.celulas, row);
+  const excelBuffer = await escreverExcel(row.modelo_excel, writes);
+  return { row, excelBuffer };
+}
+
+router.get('/historico-laudos/:id/pdf', async (req, res) => {
+  if (!/^\d+$/.test(String(req.params.id))) return res.status(400).json({ error: 'ID inválido.' });
+  try {
+    const { row, excelBuffer } = await reconstruirExcelDoHistorico(Number(req.params.id));
+    const pdfBuffer = await converterExcelParaPdf(excelBuffer);
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+    const filename = `laudo-${row.id}-${row.lote}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"`);
+    res.send(pdfBuffer);
+  } catch (e) {
+    res.status(e.status || 400).json({ error: e.message });
+  }
+});
+
+router.get('/historico-laudos/:id/excel', async (req, res) => {
+  if (!/^\d+$/.test(String(req.params.id))) return res.status(400).json({ error: 'ID inválido.' });
+  try {
+    const { row, excelBuffer } = await reconstruirExcelDoHistorico(Number(req.params.id));
+    const filename = `laudo-${row.id}-${row.lote}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(excelBuffer);
+  } catch (e) {
+    res.status(e.status || 400).json({ error: e.message });
+  }
+});
+
+router.delete('/historico-laudos/:id', async (req, res) => {
+  if (!/^\d+$/.test(String(req.params.id))) return res.status(400).json({ error: 'ID inválido.' });
+  try {
+    const result = await db.query('DELETE FROM historico_laudos WHERE id = $1 RETURNING id', [Number(req.params.id)]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Laudo não encontrado no histórico.' });
+    res.status(204).end();
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 module.exports = router;

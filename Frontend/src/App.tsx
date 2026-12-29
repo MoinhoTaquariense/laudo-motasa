@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
+import Historico from "./pages/Historico";
 import Configurar from "./pages/Configurar";
 import NotFound from "./pages/NotFound";
 
@@ -34,6 +35,7 @@ const App = () => (
           <Route path="/login" element={<Login />} />
           <Route element={<PrivateRoutes />}>
           <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/historico" element={<Historico />} />
           <Route path="/configurar" element={<Configurar />} />
           <Route path="/clientes" element={<Clientes />} />
           <Route path="/elementos" element={<Elementos />} />

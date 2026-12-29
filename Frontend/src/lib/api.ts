@@ -64,3 +64,78 @@ export const gerarLaudo = async (data: Record<string, string | number>) => {
   if (!res.ok) throw new Error((await res.json()).error || 'Erro ao gerar laudo.');
   return res.blob();
 };
+
+// ── Histórico de Laudos ──────────────────────────────────────
+export type ParametroLaudo = { nome: string; posicao: string; valor: string };
+export type HistoricoLaudoItem = {
+  id: number;
+  tabela_id: number | null;
+  tabela_nome: string;
+  farinha: string;
+  produto: string;
+  cliente_id: number | null;
+  cliente_codigo: string;
+  cliente_nome: string;
+  operador: string;
+  lote: string;
+  lote2: string | null;
+  emissao: string;
+  validade: string;
+  parametros: ParametroLaudo[];
+  criado_em: string;
+  pode_reimprimir: boolean;
+};
+export type HistoricoLaudoDetalhe = HistoricoLaudoItem & {
+  valores: Record<string, string | number>;
+  celulas: Record<string, string>;
+};
+export type HistoricoLaudosResponse = {
+  items: HistoricoLaudoItem[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  resumo: { totalGeral: number; hoje: number };
+};
+export type HistoricoFiltros = {
+  busca?: string;
+  tabela_id?: string;
+  emissao_inicio?: string;
+  emissao_fim?: string;
+  lote?: string;
+  page?: number;
+  limit?: number;
+};
+
+export const listarHistoricoLaudos = (filtros: HistoricoFiltros = {}) => {
+  const qs = new URLSearchParams();
+  Object.entries(filtros).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && String(v).trim() !== '') qs.set(k, String(v).trim());
+  });
+  const query = qs.toString();
+  return req<HistoricoLaudosResponse>(`/historico-laudos${query ? `?${query}` : ''}`);
+};
+
+export const detalhesHistoricoLaudo = (id: number) => req<HistoricoLaudoDetalhe>(`/historico-laudos/${id}`);
+
+export const excluirHistoricoLaudo = (id: number) => req<void>(`/historico-laudos/${id}`, { method: 'DELETE' });
+
+export const reimprimirLaudoPdf = async (id: number, download = false) => {
+  const res = await fetch(`${BASE}/historico-laudos/${id}/pdf${download ? '?download=1' : ''}`);
+  if (res.status === 401) { window.location.assign('/login'); throw new Error('Sessão expirada.'); }
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Não foi possível gerar o PDF do laudo.' }));
+    throw new Error(err.error || 'Não foi possível gerar o PDF do laudo.');
+  }
+  return res.blob();
+};
+
+export const baixarLaudoExcel = async (id: number) => {
+  const res = await fetch(`${BASE}/historico-laudos/${id}/excel`);
+  if (res.status === 401) { window.location.assign('/login'); throw new Error('Sessão expirada.'); }
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Não foi possível gerar o Excel do laudo.' }));
+    throw new Error(err.error || 'Não foi possível gerar o Excel do laudo.');
+  }
+  return res.blob();
+};
