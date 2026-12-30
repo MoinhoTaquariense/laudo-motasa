@@ -95,14 +95,18 @@ export type HistoricoLaudosResponse = {
   page: number;
   limit: number;
   totalPages: number;
+  loteMaisRecente: string | null;
+  farinhasDisponiveis: { farinha: string; produto: string }[];
   resumo: { totalGeral: number; hoje: number };
 };
 export type HistoricoFiltros = {
   busca?: string;
   tabela_id?: string;
+  farinha?: string;
   emissao_inicio?: string;
   emissao_fim?: string;
   lote?: string;
+  ordenar?: 'lote_desc' | 'lote_asc';
   page?: number;
   limit?: number;
 };

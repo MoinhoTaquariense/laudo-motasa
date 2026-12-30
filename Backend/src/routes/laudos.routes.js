@@ -271,6 +271,10 @@ router.get('/historico-laudos', async (req, res) => {
     if (req.query.tabela_id && /^\d+$/.test(String(req.query.tabela_id))) {
       conditions.push(`h.tabela_id = ${push(Number(req.query.tabela_id))}`);
     }
+    const farinhaFiltro = String(req.query.farinha || '').trim();
+    if (farinhaFiltro) {
+      conditions.push(`lower(trim(h.farinha)) = lower(trim(${push(farinhaFiltro)}))`);
+    }
     if (req.query.emissao_inicio && dateValid(String(req.query.emissao_inicio))) {
       conditions.push(`h.emissao >= ${push(String(req.query.emissao_inicio))}`);
     }
@@ -282,12 +286,24 @@ router.get('/historico-laudos', async (req, res) => {
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const ordenar = String(req.query.ordenar || 'lote_desc');
+    const orderBy =
+      ordenar === 'lote_asc'
+        ? 'h.lote ASC, h.criado_em ASC, h.id ASC'
+        : ordenar === 'criado_desc'
+          ? 'h.criado_em DESC, h.id DESC'
+          : 'h.lote DESC, h.criado_em DESC, h.id DESC';
+
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || '20'), 10) || 20));
     const offset = (page - 1) * limit;
 
-    const countResult = await db.query(`SELECT COUNT(*)::int AS total FROM historico_laudos h ${where}`, params);
+    const countResult = await db.query(
+      `SELECT COUNT(*)::int AS total, to_char(MAX(h.lote), 'YYYY-MM-DD') AS lote_mais_recente FROM historico_laudos h ${where}`,
+      params
+    );
     const total = countResult.rows[0].total;
+    const loteMaisRecente = countResult.rows[0].lote_mais_recente || null;
 
     const resumoResult = await db.query(`
       SELECT
@@ -295,6 +311,20 @@ router.get('/historico-laudos', async (req, res) => {
         COUNT(*) FILTER (WHERE criado_em::date = CURRENT_DATE)::int AS hoje
       FROM historico_laudos
     `);
+
+    const farinhasParams = [];
+    const farinhasWhere =
+      req.query.tabela_id && /^\d+$/.test(String(req.query.tabela_id))
+        ? (farinhasParams.push(Number(req.query.tabela_id)), 'WHERE tabela_id = $1')
+        : '';
+    const farinhasResult = await db.query(
+      `SELECT farinha, MAX(produto) AS produto
+       FROM historico_laudos
+       ${farinhasWhere}
+       GROUP BY farinha
+       ORDER BY farinha`,
+      farinhasParams
+    );
 
     const listParams = [...params, limit, offset];
     const itemsResult = await db.query(
@@ -309,7 +339,7 @@ router.get('/historico-laudos', async (req, res) => {
       FROM historico_laudos h
       LEFT JOIN tabelas t ON t.id = h.tabela_id
       ${where}
-      ORDER BY h.criado_em DESC, h.id DESC
+      ORDER BY ${orderBy}
       LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
       listParams
     );
@@ -320,6 +350,8 @@ router.get('/historico-laudos', async (req, res) => {
       page,
       limit,
       totalPages: Math.max(1, Math.ceil(total / limit)),
+      loteMaisRecente,
+      farinhasDisponiveis: farinhasResult.rows,
       resumo: {
         totalGeral: resumoResult.rows[0].total_geral,
         hoje: resumoResult.rows[0].hoje,

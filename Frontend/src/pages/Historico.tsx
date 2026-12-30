@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
   Calendar,
   ChevronLeft,
   ChevronRight,
@@ -46,6 +48,8 @@ const formatarDataHora = (iso: string) => {
 export default function Historico() {
   const navigate = useNavigate();
   const [tabelas, setTabelas] = useState<{ id: number; nome: string }[]>([]);
+  const [farinhasDisponiveis, setFarinhasDisponiveis] = useState<{ farinha: string; produto: string }[]>([]);
+  const [loteMaisRecente, setLoteMaisRecente] = useState<string | null>(null);
   const [items, setItems] = useState<HistoricoLaudoItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -55,9 +59,11 @@ export default function Historico() {
   const [busca, setBusca] = useState('');
   const [buscaAplicada, setBuscaAplicada] = useState('');
   const [tabelaId, setTabelaId] = useState('');
+  const [farinha, setFarinha] = useState('');
   const [lote, setLote] = useState('');
   const [emissaoInicio, setEmissaoInicio] = useState('');
   const [emissaoFim, setEmissaoFim] = useState('');
+  const [ordenar, setOrdenar] = useState<'lote_desc' | 'lote_asc'>('lote_desc');
 
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState('');
@@ -86,32 +92,37 @@ export default function Historico() {
       const data = await listarHistoricoLaudos({
         busca: buscaAplicada,
         tabela_id: tabelaId,
+        farinha,
         lote,
         emissao_inicio: emissaoInicio,
         emissao_fim: emissaoFim,
+        ordenar,
         page,
         limit: 20,
       });
       setItems(data.items);
       setTotal(data.total);
       setTotalPages(data.totalPages);
+      setLoteMaisRecente(data.loteMaisRecente);
+      setFarinhasDisponiveis(data.farinhasDisponiveis || []);
       setResumo(data.resumo);
     } catch (e) {
       setErro(e instanceof Error ? e.message : 'Erro ao carregar o histórico de laudos.');
     } finally {
       setCarregando(false);
     }
-  }, [buscaAplicada, tabelaId, lote, emissaoInicio, emissaoFim, page]);
+  }, [buscaAplicada, tabelaId, farinha, lote, emissaoInicio, emissaoFim, ordenar, page]);
 
   useEffect(() => {
     void carregar();
   }, [carregar]);
 
-  const temFiltros = Boolean(busca || tabelaId || lote || emissaoInicio || emissaoFim);
+  const temFiltros = Boolean(busca || tabelaId || farinha || lote || emissaoInicio || emissaoFim);
   const limparFiltros = () => {
     setBusca('');
     setBuscaAplicada('');
     setTabelaId('');
+    setFarinha('');
     setLote('');
     setEmissaoInicio('');
     setEmissaoFim('');
@@ -257,11 +268,26 @@ export default function Historico() {
               <select
                 id="hist-tabela"
                 value={tabelaId}
-                onChange={e => { setTabelaId(e.target.value); setPage(1); }}
+                onChange={e => { setTabelaId(e.target.value); setFarinha(''); setPage(1); }}
               >
                 <option value="">Todas as tabelas</option>
                 {tabelas.map(t => (
                   <option key={t.id} value={t.id}>{t.nome}</option>
+                ))}
+              </select>
+            </div>
+            <div className="filter-field">
+              <label htmlFor="hist-farinha">Farinha (código / produto)</label>
+              <select
+                id="hist-farinha"
+                value={farinha}
+                onChange={e => { setFarinha(e.target.value); setPage(1); }}
+              >
+                <option value="">Todas as farinhas</option>
+                {farinhasDisponiveis.map(f => (
+                  <option key={f.farinha} value={f.farinha}>
+                    {f.produto && f.produto !== f.farinha ? `${f.farinha} - ${f.produto}` : f.farinha}
+                  </option>
                 ))}
               </select>
             </div>
@@ -311,9 +337,17 @@ export default function Historico() {
           <div className="toolbar-title">
             Laudos registrados <span className="count-badge">{total}</span>
           </div>
-          <span style={{ fontSize: 11, color: '#9c9085' }}>
-            Os PDFs são reconstruídos sob demanda a partir dos parâmetros salvos.
-          </span>
+          <div className="toolbar-actions">
+            <button
+              type="button"
+              className="btn-outline"
+              onClick={() => { setOrdenar(o => (o === 'lote_desc' ? 'lote_asc' : 'lote_desc')); setPage(1); }}
+              title="Alternar ordenação pela data do lote"
+            >
+              {ordenar === 'lote_desc' ? <ArrowDownWideNarrow size={15} /> : <ArrowUpNarrowWide size={15} />}
+              {ordenar === 'lote_desc' ? 'Lote: Mais recente → Mais antigo' : 'Lote: Mais antigo → Mais recente'}
+            </button>
+          </div>
         </div>
 
         {carregando ? (
@@ -336,16 +370,22 @@ export default function Historico() {
               const gerandoXlsx = acaoId === `xlsx-${item.id}`;
               const excluindo = acaoId === `del-${item.id}`;
               const ocupado = gerandoPrint || gerandoDl || gerandoXlsx || excluindo;
+              const ehMaisRecente = Boolean(loteMaisRecente && item.lote === loteMaisRecente);
 
               return (
-                <div className="history-row" key={item.id}>
+                <div className={`history-row${ehMaisRecente ? ' latest-lot' : ''}`} key={item.id}>
                   <div className="history-main">
-                    <div className="icon-tile gold"><FileText size={18} /></div>
+                    <div className="icon-tile gold" style={ehMaisRecente ? { background: '#dcf5e2', color: '#1f6f43' } : undefined}>
+                      <FileText size={18} />
+                    </div>
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                         <h3 style={{ margin: 0, fontSize: 14, fontWeight: 800, color: '#3b2e26' }}>
                           #{item.id} · {item.cliente_codigo} - {item.cliente_nome}
                         </h3>
+                        {ehMaisRecente && (
+                          <span className="history-tag latest">Lote mais recente</span>
+                        )}
                         <span className="history-tag">{item.tabela_nome}</span>
                         <span className="history-tag subtle">
                           {Array.isArray(item.parametros) ? item.parametros.length : 0} parâmetros
